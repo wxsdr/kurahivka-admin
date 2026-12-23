@@ -449,7 +449,7 @@ async function newsPage() {
         }, { cls: '.flat.danger' }))));
   return [
     h('div', {}, h('button.primary', { type: 'button', onclick: () => editNews() }, icon('news'), 'Нова новина')),
-    h('div.panel', {}, news.length ? news.map(line) : h('p.muted', {}, 'Новин ще немає. Перша з’явиться в усіх лаунчерах протягом 5 хвилин після публікації.')),
+    h('div.panel', {}, news.length ? news.map(line) : h('p.muted', {}, 'Новин ще немає. Перша з’явиться в усіх відкритих лаунчерах за кілька секунд після публікації.')),
   ];
 }
 
@@ -501,7 +501,7 @@ function editNews(item) {
       }, session.login, `${item ? 'змінено' : 'додано'} новину «${next.title.uk}»`);
       if (item?.image && item.image !== name) await hub.deleteImage(item.image, session.login);
       dialog.finish();
-      toast(published ? 'Новину опубліковано. Гравці побачать її протягом 5 хвилин.' : 'Чернетку збережено.');
+      toast(published ? 'Новину опубліковано. У відкритих лаунчерах вона з’явиться за кілька секунд.' : 'Чернетку збережено.');
       go('news');
     } catch (e) { error.textContent = e.message; }
   };
@@ -549,7 +549,7 @@ async function serverPage() {
       if (state.value !== (content.data?.state ?? '') || link !== (content.data?.discord ?? '')) {
         content.data = await hub.changeJson('launcher.json', d => ({ ...d, state: state.value, discord: link }), session.login, `стан сервера: ${STATES[state.value]}${link !== (content.data?.discord ?? '') ? ', змінено Discord' : ''}`);
       }
-      toast('Збережено. Лаунчери побачать зміну протягом 5 хвилин.');
+      toast('Збережено. Відкриті лаунчери побачать зміну за кілька секунд.');
     }, { cls: '.primary' })))];
 }
 
