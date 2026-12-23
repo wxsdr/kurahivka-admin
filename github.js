@@ -34,7 +34,8 @@ export async function api(method, path, body) {
   try {
     response = await fetch(API + path, {
       method,
-      cache: 'no-store',
+      // Браузер сам питає «чи змінилося?»; незмінену відповідь GitHub не зараховує до ліміту, тож питати можна часто.
+      cache: method === 'GET' ? 'no-cache' : 'no-store',
       headers: { Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
@@ -131,6 +132,16 @@ export async function readLatest(repo) {
   try { return await api('GET', `/repos/${OWNER}/${repo}/releases/latest`); } catch (e) { if (e.status === 404) return null; throw e; }
 }
 export const editRelease = (id, change) => api('PATCH', `${REPO_URL}/releases/${id}`, change);
+
+/** Онлайн каже лаунчер на цьому комп'ютері: браузер не вміє питати сервер гри. null — лаунчер не відповів. */
+export async function readOnline() {
+  try {
+    const response = await fetch('http://127.0.0.1:47822/online', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  }
+}
 
 // ---------------------------------------------------------------- нова версія гри
 

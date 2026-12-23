@@ -141,6 +141,7 @@ function logout() {
   hub.setToken('');
   sessionStorage.removeItem(SESSION);
   clearTimeout(idleTimer);
+  stopLive();
   showLogin();
 }
 
@@ -227,27 +228,148 @@ async function go(id) {
   const [, title, , render] = PAGES.find(p => p[0] === id);
   for (const button of navigation.children) button.toggleAttribute('aria-current', button.dataset.page === id);
   const mine = ++visit;
+  stopLive();
   const body = h('div.stack', {}, h('p.muted.enter', {}, 'Завантажую…'));
-  view.replaceChildren(h('div.stack', {}, h('h1.enter', {}, title), body));
+  const badge = h('span.badge.live', { hidden: true, role: 'status' });
+  view.replaceChildren(h('div.stack', {}, h('div.row', {}, h('h1.enter', {}, title), badge), body));
   scrollTo(0, 0);
   try {
-    const content = await render();
+    const page = LIVE[id];
+    const data = page ? await page.load() : null;
+    const content = await render(data);
     if (mine !== visit) return;
     body.replaceChildren(...[content].flat());
     [...body.children].forEach((node, i) => { node.classList.add('enter'); node.style.setProperty('--i', i); });
+    if (page) startLive(page, data, body, badge);
   } catch (e) {
     if (mine !== visit) return;
     body.replaceChildren(h('div.panel.stack', {}, h('p.error', {}, e.message), h('div', {}, h('button', { type: 'button', onclick: () => go(id) }, 'Спробувати ще раз'))));
   }
 }
 
+// ---------------------------------------------------------------- наживо
+
+const LIVE_EVERY = 5000;
+const LIVE_PAUSE = 60_000;
+/** load — що питати в GitHub; update(дані, сторінка) — показати зміни. Форми «Сервер» і «Правила» сюди не входять, щоб не стерти введене. */
+const LIVE = {
+  home: { load: homeData, update: redraw(homePage) },
+  game: { load: gameData, update: (data, body) => body.querySelector('.releases')?.replaceWith(releaseList(data)) },
+  news: { load: newsData, update: redraw(newsPage) },
+  log: { load: hub.readLog, update: redraw(logPage) },
+};
+let live = null;
+
+function redraw(render) {
+  return (data, body) => {
+    body.replaceChildren(...[render(data)].flat());
+    // Поява сторінки вже відбулася: під час оновлення картки не мають стрибати.
+    body.querySelectorAll('.enter').forEach(node => node.classList.remove('enter'));
+  };
+}
+
+function stopLive() {
+  clearTimeout(live?.timer);
+  live = null;
+}
+
+function startLive(page, data, body, badge) {
+  const mine = live = { timer: 0, wake: null };
+  let known = JSON.stringify(data);
+  const show = ok => {
+    badge.hidden = false;
+    badge.className = 'badge live' + (ok ? ' ok' : '');
+    const text = ok ? 'Наживо' : 'Немає зв’язку з GitHub';
+    if (badge.textContent !== text) badge.textContent = text;
+  };
+  const plan = delay => { if (live === mine) mine.timer = setTimeout(check, delay); };
+  const check = async () => {
+    clearTimeout(mine.timer);
+    if (document.hidden) return; // Продовжимо, щойно вкладку відкриють.
+    let delay = LIVE_EVERY;
+    try {
+      const next = await page.load();
+      if (live !== mine) return;
+      const text = JSON.stringify(next);
+      // Не перемальовуємо під руками: під час дії чи у відкритому вікні почекаємо наступного разу.
+      if (text !== known && !document.querySelector('dialog[open], main .busy')) {
+        announce(data, next);
+        known = text;
+        data = next;
+        page.update(next, body);
+      }
+      show(true);
+    } catch (e) {
+      if (live !== mine) return;
+      show(false);
+      if (e.status === 403 || e.status === 429) delay = LIVE_PAUSE;
+    }
+    plan(delay);
+  };
+  mine.wake = check;
+  show(true);
+  plan(LIVE_EVERY);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) live?.wake?.(); });
+
+function announce(old, next) {
+  if (next.game && next.game.tag_name !== old.game?.tag_name) toast(`Гравцям вийшла гра ${next.game.tag_name.slice(1)}.`);
+  if (next.launcher && next.launcher.tag_name !== old.launcher?.tag_name) toast(`Вийшов лаунчер ${next.launcher.tag_name.slice(1)}.`);
+}
+
+// ---------------------------------------------------------------- онлайн
+
+const ONLINE = 'krp-admin-online';
+const SERVER = { Online: 'Працює', Offline: 'Вимкнено', Unreachable: 'Не відповідає', Maintenance: 'Техроботи', Updating: 'Оновлюється', NotConfigured: 'Немає адреси' };
+let online; // undefined — ще не питали, null — лаунчер не відповів.
+
+/** Питати починаємо після кнопки: браузер спершу просить дозвіл на зв'язок із програмами комп'ютера. */
+const usesOnline = () => localStorage.getItem(ONLINE) === '1';
+
+function onlinePanel() {
+  const panel = h('div.panel.stack.online');
+  fillOnline(panel);
+  return panel;
+}
+
+function fillOnline(panel) {
+  const text = online ? `${online.players ?? '?'}${online.max ? ` / ${online.max}` : ''}` : '';
+  panel.replaceChildren(...[
+    h('div.row', {}, h('h2', {}, 'Онлайн'), online ? h('span.badge' + (online.state === 'Online' ? '.ok' : ''), {}, SERVER[online.state] ?? online.state) : null),
+    online?.state === 'Online'
+      ? h('div.row', {}, h('b.count', {}, text), h('span.muted', {}, `гравців на сервері · пінг ${online.ping ?? '?'} мс`))
+      : h('p.muted', {}, !usesOnline() ? 'Онлайн сайт бере з лаунчера на цьому комп’ютері.' : online === undefined ? 'Питаю лаунчер…' : online ? 'Гравців зараз немає: сервер не працює.' : 'Лаунчер на цьому комп’ютері не відповідає.'),
+    online ? null : h('p.hint', {}, 'Відкрийте лаунчер (версія 0.9.1 або новіша), у «Налаштуваннях» поставте галочку «Показувати онлайн на сайті адмін-панелі». Якщо браузер попросить дозвіл на доступ до програм на пристрої, дозвольте.'),
+    usesOnline() ? null : h('div', {}, h('button.primary', { type: 'button', onclick: () => { localStorage.setItem(ONLINE, '1'); fillOnline(panel); pollOnline(); } }, 'Показувати онлайн')),
+  ].filter(Boolean));
+}
+
+let asking = false;
+async function pollOnline() {
+  if (asking || document.hidden || !session || !usesOnline() || !document.querySelector('.online')) return;
+  asking = true;
+  const next = await hub.readOnline();
+  asking = false;
+  const changed = JSON.stringify(next) !== JSON.stringify(online);
+  online = next;
+  const panel = document.querySelector('.online');
+  if (changed && panel) fillOnline(panel);
+}
+setInterval(pollOnline, 5000);
+document.addEventListener('visibilitychange', pollOnline);
+
 // ---------------------------------------------------------------- огляд
 
 const gameDownloads = release => release.assets.find(a => a.name.endsWith('.zip'))?.download_count ?? 0;
 
-async function homePage() {
+async function homeData() {
   const [game, launcher, all, server, content] = await Promise.all([
     hub.readLatest(hub.REPO), hub.readLatest(hub.LAUNCHER_REPO), hub.readReleases(hub.REPO), hub.readJson('server.json'), hub.readJson('launcher.json')]);
+  return { game, launcher, all, server, content };
+}
+
+function homePage({ game, launcher, all, server, content }) {
+  setTimeout(pollOnline);
   const stat = (symbol, value, label, i) => h('div.panel.stat.enter', { i }, icon(symbol), h('b', {}, String(value)), h('span.muted.small', {}, label));
   const news = (content.data?.news ?? []).filter(n => n.published).length;
   return [
@@ -257,12 +379,12 @@ async function homePage() {
       stat('home', launcher?.tag_name.slice(1) ?? 'Немає', 'Версія лаунчера', 2),
       stat('news', news, 'Новин у лаунчері', 3),
       stat('server', content.data?.state ? STATES[content.data.state] ?? content.data.state : 'Сам визначає', 'Стан сервера', 4)),
+    onlinePanel(),
     h('div.panel.stack', {},
       h('h2', {}, 'Що бачать гравці'),
       h('div.stack.tight', {},
         h('p', {}, 'Адреса сервера: ', h('span.accent', {}, server.data?.address || 'не вказано')),
         h('p.pre', {}, 'Оголошення: ', h('span.accent', {}, server.data?.message?.uk || 'немає'))),
-      h('p.hint', {}, 'Онлайн і пінг кожен бачить у своєму лаунчері: лаунчер сам питає сервер гри, а сайт із браузера цього не вміє.'),
       h('div.row', {},
         h('button.primary', { type: 'button', onclick: () => go('game') }, icon('upload'), 'Оновити гру'),
         h('button', { type: 'button', onclick: () => go('news') }, icon('news'), 'Додати новину'),
@@ -286,9 +408,27 @@ const compare = (a, b) => {
   return 0;
 };
 
-async function gamePage() {
-  const [releases, latest] = await Promise.all([hub.readReleases(hub.REPO), hub.readLatest(hub.REPO)]);
-  const shown = releases.filter(r => !r.draft && /^v\d+(\.\d+)+$/.test(r.tag_name));
+async function gameData() {
+  const [releases, game] = await Promise.all([hub.readReleases(hub.REPO), hub.readLatest(hub.REPO)]);
+  return { game, shown: releases.filter(r => !r.draft && /^v\d+(\.\d+)+$/.test(r.tag_name)) };
+}
+
+function releaseList({ shown, game }) {
+  const actions = release => h('div.row', {},
+    release.id !== game?.id ? action('Повернути цю версію', async () => {
+      if (!await ask(`Повернути версію ${release.tag_name.slice(1)}?`, 'Лаунчери гравців встановлять саме її замість поточної.', 'Повернути')) return;
+      await hub.editRelease(release.id, { make_latest: 'true' });
+      await hub.logAction(session.login, `гравцям повернуто гру ${release.tag_name.slice(1)}`);
+      toast('Готово. Лаунчери побачать зміну за кілька хвилин.');
+      go('game');
+    }) : null,
+    h('button.flat', { type: 'button', onclick: () => editNotes(release) }, 'Змінити опис'));
+  return h('div.panel.stack.releases', {}, h('h2', {}, 'Випущені версії'),
+    shown.length ? h('div', {}, shown.map(r => releaseLine(r, game, actions(r)))) : h('p.muted', {}, 'Версій ще немає.'));
+}
+
+function gamePage(data) {
+  const { shown } = data;
   const highest = shown.map(r => r.tag_name.slice(1)).sort(compare).pop() ?? '0.0';
   const [major, minor] = highest.split('.').map(Number);
 
@@ -369,22 +509,12 @@ async function gamePage() {
     }
   } }, icon('upload'), 'Викласти гравцям');
 
-  const actions = release => h('div.row', {},
-    release.id !== latest?.id ? action('Повернути цю версію', async () => {
-      if (!await ask(`Повернути версію ${release.tag_name.slice(1)}?`, 'Лаунчери гравців встановлять саме її замість поточної.', 'Повернути')) return;
-      await hub.editRelease(release.id, { make_latest: 'true' });
-      await hub.logAction(session.login, `гравцям повернуто гру ${release.tag_name.slice(1)}`);
-      toast('Готово. Лаунчери побачать зміну за кілька хвилин.');
-      go('game');
-    }) : null,
-    h('button.flat', { type: 'button', onclick: () => editNotes(release) }, 'Змінити опис'));
 
   return [
     h('div.panel.stack', {}, h('h2', {}, 'Нова версія'), drop,
       h('div.two', {}, field('Номер версії', version, `Остання: ${highest}`), field('Що нового', notes, 'Цей текст побачать гравці')),
       error, progress, h('div', {}, publish)),
-    h('div.panel.stack', {}, h('h2', {}, 'Випущені версії'),
-      shown.length ? h('div', {}, shown.map(r => releaseLine(r, latest, actions(r)))) : h('p.muted', {}, 'Версій ще немає.')),
+    releaseList(data),
   ];
 }
 
@@ -424,8 +554,11 @@ function editNotes(release) {
 const pictures = new Map(); // Щойно завантажені картинки: у мережі вони з'являються за кілька хвилин.
 const sortNews = list => [...list].sort((a, b) => (b.pinned - a.pinned) || b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 
-async function newsPage() {
-  const { data } = await hub.readJson('launcher.json');
+async function newsData() {
+  return (await hub.readJson('launcher.json')).data ?? {};
+}
+
+function newsPage(data) {
   const news = sortNews(data?.news ?? []);
   const change = (id, patch, what) => hub.changeJson('launcher.json', d => ({ ...d, news: (d.news ?? []).map(n => n.id === id ? { ...n, ...patch } : n) }), session.login, what);
   const line = item => h('div.item', {},
@@ -567,8 +700,7 @@ async function rulesPage() {
 
 // ---------------------------------------------------------------- журнал
 
-async function logPage() {
-  const entries = await hub.readLog();
+function logPage(entries) {
   return [h('p.muted', {}, 'Останні зміни. Пароль спільний, тому ім’я в журналі — це логін, з яким увійшли.'),
     h('div.panel', {}, entries.length ? entries.map(e => h('div.item', {}, icon(e.panel ? 'person' : 'log'),
       h('div.grow', {}, h('b', {}, e.who), h('p.pre', {}, e.what)), h('span.muted.small', {}, formatDate(e.at)))) : h('p.muted', {}, 'Записів ще немає.'))];
